@@ -62,11 +62,7 @@ jobs:
         run: bash deploy/arm64/lock-runtime.sh "$GITHUB_WORKSPACE/upstream-source"
       - name: Enable Buildx
         run: docker buildx create --name cattr-builder --driver docker-container --use
-      - name: Authenticate
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - name: Build and publish
+      - name: Build ARM64 image
         env:
           VERSION: ${{ steps.release.outputs.version }}
           PATCH_REVISION: ${{ github.sha }}
@@ -81,11 +77,54 @@ jobs:
             --label "org.opencontainers.image.version=$VERSION" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "io.cattr.arm64.patch-revision=$PATCH_REVISION" \
-            --tag "ghcr.io/pabloluna3596afk/cattr:$VERSION" \
-            --tag "ghcr.io/pabloluna3596afk/cattr:sha-${revision:0:7}" \
-            --tag ghcr.io/pabloluna3596afk/cattr:stable \
-            --metadata-file /tmp/cattr-build.json --push upstream-source
-          digest=$(jq -er '.["containerimage.digest"]' /tmp/cattr-build.json)
+            --tag cattr-arm64:native-smoke \
+            --metadata-file /tmp/cattr-build.json --load upstream-source
+      - name: Smoke test on native ARM64
+        run: python3 deploy/arm64/smoke.py --native --image cattr-arm64:native-smoke --output "$RUNNER_TEMP/cattr-smoke.json"
+      - name: Preserve smoke results and memory measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cattr-arm64-smoke
+          path: ${{ runner.temp }}/cattr-smoke.*
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Summarize native memory measurements
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          result = Path(os.environ['RUNNER_TEMP']) / 'cattr-smoke.json'
+          if result.exists():
+              data = json.loads(result.read_text())
+              memory = data.get('checks', {}).get('memory', {})
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+                  summary.write(f"Native ARM64 smoke passed: {data.get('passed', False)}\n\n")
+                  summary.write(f"Measured idle peak: {memory.get('idle_total_peak_mib', 'unavailable')} MiB\n\n")
+                  summary.write(f"Configured ceiling: {data.get('configured_memory_limit_mib', 'unavailable')} MiB\n\n")
+                  for name in ('cattr', 'cattr-db'):
+                      peak = data.get('checks', {}).get(name + '_cgroup_memory', {}).get('peak_bytes')
+                      if peak is not None:
+                          summary.write(f"{name} startup/operation peak: {peak / 1024**2:.2f} MiB\n\n")
+          PY
+      - name: Authenticate
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Publish tested image
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          revision=$(git -C upstream-source rev-parse HEAD)
+          image=ghcr.io/pabloluna3596afk/cattr
+          for tag in "$VERSION" "sha-${revision:0:7}" stable; do
+            docker tag cattr-arm64:native-smoke "$image:$tag"
+            docker push "$image:$tag"
+          done
+          digest=$(docker buildx imagetools inspect "$image:$VERSION" | awk '$1 == "Digest:" {print $2; exit}')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           printf 'Digest: %s\n' "$digest"
           printf 'Version: %s\nImage: ghcr.io/pabloluna3596afk/cattr@%s\n' "$VERSION" "$digest" >> "$GITHUB_STEP_SUMMARY"
       - name: Clear registry credentials

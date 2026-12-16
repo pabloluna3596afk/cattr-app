@@ -1,0 +1,26 @@
+services:
+  cattr:
+    image: ${CATTR_SMOKE_IMAGE:-cattr-arm64:smoke}
+    restart: "no"
+    ports:
+      - "127.0.0.1:${CATTR_WEB_PORT}:8080"
+      - "127.0.0.1:${CATTR_WS_PORT}:8081"
+  cattr-db:
+    restart: "no"
+    command:
+      - --innodb-buffer-pool-size=67108864
+      - --max-connections=20
+      - --performance-schema=OFF
+      - --temptable-max-ram=16777216
+      - --mysqlx=OFF
+      - --table-open-cache=256
+      - --table-definition-cache=400
+      - --innodb-log-buffer-size=8388608
+      - --innodb-use-native-aio=${CATTR_NATIVE_AIO:-OFF}
+networks:
+  default:
+    labels:
+      created-by: claude-pm
+    ipam:
+      config:
+        - subnet: ${CATTR_SMOKE_SUBNET:?Set CATTR_SMOKE_SUBNET}
