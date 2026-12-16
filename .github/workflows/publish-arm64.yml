@@ -1,0 +1,93 @@
+name: Publish ARM64
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Upstream release tag; leave empty for the latest published release"
+        required: false
+        default: ""
+        type: string
+
+permissions: {}
+concurrency:
+  group: cattr-arm64-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'pabloluna3596afk/cattr-app' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out fork tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Select upstream release
+        id: release
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$REQUESTED_VERSION"
+          if [[ -z "$version" ]]; then
+            version=$(curl --fail --silent --show-error --retry 3 \
+              --header 'Accept: application/vnd.github+json' \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              https://api.github.com/repos/cattr-app/server-application/releases/latest | jq -er '.tag_name')
+          fi
+          if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo '::error::Expected an upstream release tag such as v4.5.0.'
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'Selected upstream release: %s\n' "$version"
+      - name: Check out the upstream tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: cattr-app/server-application
+          ref: refs/tags/${{ steps.release.outputs.version }}
+          path: upstream-source
+          persist-credentials: false
+      - name: Apply ARM64 patches
+        run: bash deploy/arm64/apply-patches.sh "$GITHUB_WORKSPACE/upstream-source"
+      - name: Lock runtime downloads for ARM64
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash deploy/arm64/lock-runtime.sh "$GITHUB_WORKSPACE/upstream-source"
+      - name: Enable Buildx
+        run: docker buildx create --name cattr-builder --driver docker-container --use
+      - name: Authenticate
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build and publish
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          PATCH_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          revision=$(git -C upstream-source rev-parse HEAD)
+          mise_image=$(awk '$1 == "FROM" && $2 ~ /^ghcr[.]io\/jdx\/mise:/ {print $2; exit}' upstream-source/Dockerfile)
+          docker buildx build --platform linux/arm64 \
+            --build-arg "APP_VERSION=${VERSION#v}" \
+            --build-arg "MISE_FRONTEND_IMAGE=$mise_image" \
+            --label "org.opencontainers.image.revision=$revision" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "io.cattr.arm64.patch-revision=$PATCH_REVISION" \
+            --tag "ghcr.io/pabloluna3596afk/cattr:$VERSION" \
+            --tag "ghcr.io/pabloluna3596afk/cattr:sha-${revision:0:7}" \
+            --tag ghcr.io/pabloluna3596afk/cattr:stable \
+            --metadata-file /tmp/cattr-build.json --push upstream-source
+          digest=$(jq -er '.["containerimage.digest"]' /tmp/cattr-build.json)
+          printf 'Digest: %s\n' "$digest"
+          printf 'Version: %s\nImage: ghcr.io/pabloluna3596afk/cattr@%s\n' "$VERSION" "$digest" >> "$GITHUB_STEP_SUMMARY"
+      - name: Clear registry credentials
+        if: always()
+        run: docker logout ghcr.io

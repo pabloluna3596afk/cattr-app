@@ -1,0 +1,50 @@
+diff --git a/Dockerfile b/Dockerfile
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -1,4 +1,6 @@
+ # syntax=docker/dockerfile:1
++
++ARG MISE_FRONTEND_IMAGE
+ 
+ # ---------------------------------------------------------------------------
+ # Common build environment
+@@ -37,7 +39,27 @@
+ # Frontend
+ # ---------------------------------------------------------------------------
+ 
+-FROM mise-base AS frontend
++FROM --platform=$BUILDPLATFORM ${MISE_FRONTEND_IMAGE} AS frontend
++
++USER 0:0
++
++ENV IMAGE_VERSION=7.0.0 \
++    HOME=/opt/cattr \
++    MISE_DATA_DIR=/opt/cattr/.local/share/mise \
++    MISE_CONFIG_DIR=/opt/cattr/.config/mise \
++    MISE_CACHE_DIR=/opt/cattr/.cache/mise \
++    MISE_AUTO_INSTALL=false
++
++RUN groupadd --gid 10000 cattr \
++    && useradd --uid 10000 --gid 10000 --create-home --home-dir /opt/cattr cattr \
++    && install -d -o 10000 -g 10000 /opt/cattr/app
++
++USER 10000:10000
++WORKDIR /opt/cattr/app
++
++COPY --chown=10000:10000 mise.toml mise.lock ./
++
++RUN mise trust --all && mise install --locked
+ 
+ COPY --chown=10000:10000 \
+     package.json \
+diff --git a/.dockerignore b/.dockerignore
+--- a/.dockerignore
++++ b/.dockerignore
+@@ -71,3 +71,7 @@
+ 
+ /mise.lint.toml
+ /mise.lint.lock
++
++/deploy
++/patches
++/.github

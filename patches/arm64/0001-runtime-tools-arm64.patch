@@ -1,0 +1,11 @@
+diff --git a/mise.container.toml b/mise.container.toml
+--- a/mise.container.toml
++++ b/mise.container.toml
+@@ -14 +14,7 @@
+ rename_exe = "supercronic"
++
++[tools."github:canonical/pebble".platforms.linux-arm64]
++asset_pattern = "pebble_v*_linux_arm64.tar.gz"
++
++[tools."github:aptible/supercronic".platforms.linux-arm64]
++asset_pattern = "supercronic-linux-arm64"
